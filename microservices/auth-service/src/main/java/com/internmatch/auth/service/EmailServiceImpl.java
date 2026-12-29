@@ -26,6 +26,9 @@ public class EmailServiceImpl implements EmailService {
     @Value("${spring.mail.password:}")
     private String mailPassword;
 
+    @Value("${mail.from:}")
+    private String mailFrom;
+
     @Override
     public void sendRegistrationOtpEmail(String recipientEmail, String otpCode) {
         String subject = "InternMatch AI - Verify Your Email";
@@ -83,7 +86,9 @@ public class EmailServiceImpl implements EmailService {
             MimeMessage mimeMessage = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, false, "UTF-8");
 
-            String senderAddress = (mailUsername != null && !mailUsername.trim().isEmpty()) ? mailUsername.trim() : OFFICIAL_SENDER_EMAIL;
+            String senderAddress = (mailFrom != null && !mailFrom.trim().isEmpty())
+                    ? mailFrom.trim()
+                    : ((mailUsername != null && !mailUsername.trim().isEmpty()) ? mailUsername.trim() : OFFICIAL_SENDER_EMAIL);
             helper.setFrom(senderAddress, OFFICIAL_SENDER_NAME);
             helper.setTo(cleanRecipient);
             helper.setSubject(subject);
