@@ -5,6 +5,7 @@ import com.internmatch.auth.repository.PasswordResetRepository;
 import com.internmatch.auth.repository.UserRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -25,6 +26,13 @@ public class AuthServiceImpl implements AuthService {
     private final JwtUtil jwtUtil;
     private final PasswordEncoder passwordEncoder;
     private final SecureRandom secureRandom = new SecureRandom();
+
+    @Value("${spring.mail.password:}")
+    private String mailPassword;
+
+    private boolean isSmtpConfigured() {
+        return mailPassword != null && !mailPassword.trim().isEmpty();
+    }
 
     public AuthServiceImpl(UserRepository userRepository, PasswordResetRepository passwordResetRepository, EmailService emailService, JwtUtil jwtUtil, PasswordEncoder passwordEncoder) {
         this.userRepository = userRepository;
@@ -122,28 +130,33 @@ public class AuthServiceImpl implements AuthService {
             emailVerified = "true".equalsIgnoreCase(evObj.toString()) || "1".equals(evObj.toString());
         }
 
-        // Email Verification Enforcement
+        // Email Verification Enforcement (auto-verify when SMTP password is not configured)
         if (!emailVerified) {
-            log.warn("Login blocked for user '{}' ({}): Email ownership is unverified.", cleanUser, email);
+            if (!isSmtpConfigured()) {
+                log.info("SMTP not configured; auto-verifying user '{}' ({}) on login.", cleanUser, email);
+                userRepository.markEmailVerified(email);
+            } else {
+                log.warn("Login blocked for user '{}' ({}): Email ownership is unverified.", cleanUser, email);
 
-            // Auto-dispatch fresh OTP to email for user convenience
-            try {
-                int numericOtp = 100000 + secureRandom.nextInt(900000);
-                String otpCode = String.valueOf(numericOtp);
-                String otpHash = passwordEncoder.encode(otpCode);
-                passwordResetRepository.createOtpRecord(email, otpHash, LocalDateTime.now().plusMinutes(5));
-                emailService.sendOtpEmail(email, otpCode);
-            } catch (Exception e) {
-                log.warn("Could not auto-dispatch OTP on unverified login: {}", e.getMessage());
+                // Auto-dispatch fresh OTP to email for user convenience
+                try {
+                    int numericOtp = 100000 + secureRandom.nextInt(900000);
+                    String otpCode = String.valueOf(numericOtp);
+                    String otpHash = passwordEncoder.encode(otpCode);
+                    passwordResetRepository.createOtpRecord(email, otpHash, LocalDateTime.now().plusMinutes(5));
+                    emailService.sendOtpEmail(email, otpCode);
+                } catch (Exception e) {
+                    log.warn("Could not auto-dispatch OTP on unverified login: {}", e.getMessage());
+                }
+
+                Map<String, Object> err = new HashMap<>();
+                err.put("success", false);
+                err.put("status", 403);
+                err.put("email_unverified", true);
+                err.put("email", email);
+                err.put("detail", "Your email address has not been verified yet. An OTP code has been sent to " + email + " to complete verification.");
+                return err;
             }
-
-            Map<String, Object> err = new HashMap<>();
-            err.put("success", false);
-            err.put("status", 403);
-            err.put("email_unverified", true);
-            err.put("email", email);
-            err.put("detail", "Your email address has not been verified yet. An OTP code has been sent to " + email + " to complete verification.");
-            return err;
         }
 
         String token = "Bearer " + jwtUtil.generateToken(userId, username, role);
@@ -233,6 +246,28 @@ public class AuthServiceImpl implements AuthService {
                     newUserId, name, college, gradYear, cgpa, location, resumeFileName,
                     leetcode, github, yearOfStudy, degree, department, gender, linkedin, portfolio, skills
             );
+        }
+
+        if (!isSmtpConfigured()) {
+            log.info("SMTP not configured; auto-verifying registration for {}", cleanEmail);
+            userRepository.markEmailVerified(cleanEmail);
+            String displayName = data.containsKey("company_name") && "COMPANY".equals(accountType)
+                    ? ((String) data.get("company_name")).trim()
+                    : (data.containsKey("name") ? ((String) data.get("name")).trim() : username);
+            String token = "Bearer " + jwtUtil.generateToken(newUserId, username, accountType);
+            Map<String, Object> resp = new HashMap<>();
+            resp.put("success", true);
+            resp.put("verification_required", false);
+            resp.put("token", token);
+            resp.put("userId", newUserId);
+            resp.put("user_id", newUserId);
+            resp.put("username", username);
+            resp.put("name", displayName);
+            resp.put("email", cleanEmail);
+            resp.put("role", accountType);
+            resp.put("email_verified", true);
+            resp.put("message", "Account created and activated successfully!");
+            return resp;
         }
 
         // Generate 6-digit OTP & send email for verification
